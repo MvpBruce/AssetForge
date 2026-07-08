@@ -17,6 +17,7 @@
 #include <backends/imgui_impl_opengl3.h>
 #include <ImGuizmo.h>
 
+#include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
 #include "Camera.h"
@@ -145,7 +146,10 @@ void DrawInspector(Scene& scene, const AppState& state,
 
     ImGui::Text("Node: %s", node->name.c_str());
     ImGui::DragFloat3("Position", glm::value_ptr(node->position), 0.01f);
-    ImGui::DragFloat3("Rotation", glm::value_ptr(node->rotationEuler), 0.5f);
+    // Show Euler degrees derived from the quaternion; convert back only on edit.
+    glm::vec3 euler = glm::degrees(glm::eulerAngles(node->rotation));
+    if (ImGui::DragFloat3("Rotation", glm::value_ptr(euler), 0.5f))
+        node->rotation = glm::quat(glm::radians(euler));
     ImGui::DragFloat3("Scale", glm::value_ptr(node->scale), 0.01f, 0.001f, 1000.0f);
 
     ImGui::Separator();
@@ -202,12 +206,19 @@ void DrawViewport(Renderer& renderer, Framebuffer& fbo, OrbitCamera& camera,
             ImGuizmo::Manipulate(glm::value_ptr(view), glm::value_ptr(proj), op,
                                  ImGuizmo::WORLD, glm::value_ptr(model));
             if (ImGuizmo::IsUsing()) {
-                float t[3], r[3], s[3];
-                ImGuizmo::DecomposeMatrixToComponents(glm::value_ptr(model), t, r,
-                                                      s);
-                node->position = glm::vec3(t[0], t[1], t[2]);
-                node->rotationEuler = glm::vec3(r[0], r[1], r[2]);
-                node->scale = glm::vec3(s[0], s[1], s[2]);
+                // Decompose the gizmo's matrix directly into T/R(quat)/S — no
+                // Euler round-trip, so continuous rotation stays stable.
+                const glm::vec3 c0(model[0]);
+                const glm::vec3 c1(model[1]);
+                const glm::vec3 c2(model[2]);
+                const glm::vec3 s(glm::length(c0), glm::length(c1),
+                                  glm::length(c2));
+                const glm::mat3 rot(c0 / glm::max(s.x, 1e-8f),
+                                    c1 / glm::max(s.y, 1e-8f),
+                                    c2 / glm::max(s.z, 1e-8f));
+                node->position = glm::vec3(model[3]);
+                node->rotation = glm::quat_cast(rot);
+                node->scale = s;
             }
         }
 
