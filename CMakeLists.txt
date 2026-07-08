@@ -71,6 +71,14 @@ set(GLAD_API "gl=4.5" CACHE STRING "" FORCE)
 set(GLAD_PROFILE "core" CACHE STRING "" FORCE)
 FetchContent_MakeAvailable(glad)
 
+# --- ImGuizmo (in-viewport transform gizmo). Source-only: SOURCE_SUBDIR points
+#     at a nonexistent dir so MakeAvailable won't add_subdirectory its CMake. ---
+FetchContent_Declare(imguizmo
+  GIT_REPOSITORY https://github.com/CedricGuillemet/ImGuizmo.git
+  GIT_TAG master
+  SOURCE_SUBDIR do-not-configure)
+FetchContent_MakeAvailable(imguizmo)
+
 # --- The tool itself: one executable, two entry points (GUI + headless CLI) ---
 add_executable(AssetForge
   src/main.cpp
@@ -81,9 +89,12 @@ add_executable(AssetForge
   src/Framebuffer.cpp
   src/GltfLoader.cpp
   src/Renderer.cpp
-  src/cgltf_impl.cpp)
+  src/cgltf_impl.cpp
+  ${imguizmo_SOURCE_DIR}/src/ImGuizmo.cpp)
 
-target_include_directories(AssetForge PRIVATE ${cgltf_SOURCE_DIR})
+target_include_directories(AssetForge PRIVATE
+  ${cgltf_SOURCE_DIR}
+  ${imguizmo_SOURCE_DIR}/src)
 target_link_libraries(AssetForge PRIVATE
   imgui
   glad

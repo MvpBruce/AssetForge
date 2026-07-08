@@ -3,6 +3,7 @@
 #include <glad/glad.h>
 
 #include "Framebuffer.h"
+#include "Mesh.h"
 
 namespace {
 const char* kVertexSrc = R"(#version 450 core
@@ -36,28 +37,23 @@ bool Renderer::init(std::string* error) {
     return m_shader.build(kVertexSrc, kFragmentSrc, error);
 }
 
-void Renderer::setMesh(const CpuMesh& mesh) {
-    m_mesh.upload(mesh);
-}
-
-void Renderer::render(Framebuffer& target, const OrbitCamera& camera) {
+void Renderer::begin(Framebuffer& target, const glm::mat4& view,
+                     const glm::mat4& proj) {
     target.bind();
-
     glEnable(GL_DEPTH_TEST);
     glClearColor(0.10f, 0.11f, 0.13f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-    if (m_mesh.valid()) {
-        const float aspect =
-            target.height() > 0
-                ? static_cast<float>(target.width()) / target.height()
-                : 1.0f;
-        m_shader.use();
-        m_shader.setMat4("uModel", glm::mat4(1.0f));
-        m_shader.setMat4("uView", camera.view());
-        m_shader.setMat4("uProj", camera.projection(aspect));
-        m_mesh.draw();
-    }
+    m_shader.use();
+    m_shader.setMat4("uView", view);
+    m_shader.setMat4("uProj", proj);
+}
 
+void Renderer::draw(const GpuMesh& mesh, const glm::mat4& model) {
+    m_shader.setMat4("uModel", model);
+    mesh.draw();
+}
+
+void Renderer::end(Framebuffer& target) {
     target.unbind();
 }

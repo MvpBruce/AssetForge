@@ -2,22 +2,23 @@
 
 #include <string>
 
-#include "Camera.h"
-#include "Mesh.h"
+#include <glm/glm.hpp>
+
 #include "Shader.h"
 
 class Framebuffer;
+class GpuMesh;
 
-// Draws the current mesh into a framebuffer with simple diffuse lighting.
+// Draws meshes into a framebuffer with simple diffuse lighting. Usage per frame:
+//   begin(fb, view, proj); draw(mesh, model) for each node; end(fb);
 class Renderer {
 public:
     bool init(std::string* error); // compile shaders; needs a live GL context
-    void setMesh(const CpuMesh& mesh);
-    bool hasMesh() const { return m_mesh.valid(); }
 
-    void render(Framebuffer& target, const OrbitCamera& camera);
+    void begin(Framebuffer& target, const glm::mat4& view, const glm::mat4& proj);
+    void draw(const GpuMesh& mesh, const glm::mat4& model);
+    void end(Framebuffer& target);
 
 private:
     Shader m_shader;
-    GpuMesh m_mesh;
 };

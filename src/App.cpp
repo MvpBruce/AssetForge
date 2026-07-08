@@ -2,7 +2,9 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <string>
+#include <vector>
 
 // glad must be included before GLFW; GLFW_INCLUDE_NONE stops GLFW pulling in an
 // OpenGL header of its own.
@@ -13,14 +15,25 @@
 #include <imgui.h>
 #include <backends/imgui_impl_glfw.h>
 #include <backends/imgui_impl_opengl3.h>
+#include <ImGuizmo.h>
+
+#include <glm/gtc/type_ptr.hpp>
 
 #include "Camera.h"
 #include "Framebuffer.h"
 #include "GltfLoader.h"
 #include "Mesh.h"
 #include "Renderer.h"
+#include "Scene.h"
 
 namespace {
+
+// A GPU mesh plus the bounds used to frame the camera on load.
+struct MeshAsset {
+    std::unique_ptr<GpuMesh> gpu;
+    glm::vec3 center{0.0f};
+    float radius = 1.0f;
+};
 
 // Shared state reachable from GLFW callbacks via the window user pointer.
 struct AppState {
@@ -38,7 +51,6 @@ void DropCallback(GLFWwindow* window, int count, const char** paths) {
         state->pendingLoad = paths[0];
 }
 
-// A unit cube (24 verts, per-face normals) shown until a model is loaded.
 CpuMesh makeCube() {
     const glm::vec3 n[6] = {{1, 0, 0},  {-1, 0, 0}, {0, 1, 0},
                             {0, -1, 0}, {0, 0, 1},  {0, 0, -1}};
@@ -63,7 +75,17 @@ CpuMesh makeCube() {
     return mesh;
 }
 
-// Full-window dockspace + main menu bar. Every panel below docks into this.
+// Uploads a CPU mesh and appends it to the asset list; returns its index.
+int addMesh(std::vector<MeshAsset>& meshes, const CpuMesh& cpu) {
+    MeshAsset asset;
+    asset.gpu = std::make_unique<GpuMesh>();
+    asset.gpu->upload(cpu);
+    asset.center = cpu.center();
+    asset.radius = cpu.radius();
+    meshes.push_back(std::move(asset));
+    return static_cast<int>(meshes.size()) - 1;
+}
+
 void DrawDockSpace(bool& wantClose) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
@@ -98,25 +120,51 @@ void DrawDockSpace(bool& wantClose) {
     ImGui::End();
 }
 
-// Side panels. Real content arrives in later milestones (see README roadmap).
-void DrawSidePanels(const AppState& state, const CpuMesh& current) {
+void DrawHierarchy(Scene& scene) {
     ImGui::Begin("Scene Hierarchy");
-    ImGui::TextUnformatted(current.empty() ? "(cube)" : "(loaded mesh)");
-    ImGui::TextDisabled("W3: hierarchy tree + selection");
-    ImGui::End();
-
-    ImGui::Begin("Inspector");
-    ImGui::TextWrapped("%s", state.status.c_str());
-    ImGui::Separator();
-    ImGui::Text("Vertices: %zu", current.vertices.size());
-    ImGui::Text("Triangles: %zu", current.indices.size() / 3);
-    ImGui::TextDisabled("W3: transform + material of the selected node");
+    for (int i = 0; i < static_cast<int>(scene.nodes.size()); ++i) {
+        const bool selected = (scene.selected == i);
+        if (ImGui::Selectable(scene.nodes[i].name.c_str(), selected))
+            scene.selected = i;
+    }
     ImGui::End();
 }
 
-// Renders the scene into an offscreen target and shows it in the Viewport panel,
-// with mouse orbit/zoom while hovered.
-void DrawViewport(Renderer& renderer, Framebuffer& fbo, OrbitCamera& camera) {
+void DrawInspector(Scene& scene, const AppState& state,
+                   ImGuizmo::OPERATION& op) {
+    ImGui::Begin("Inspector");
+    ImGui::TextWrapped("%s", state.status.c_str());
+    ImGui::Separator();
+
+    Node* node = scene.selectedNode();
+    if (!node) {
+        ImGui::TextDisabled("Select a node in the hierarchy.");
+        ImGui::End();
+        return;
+    }
+
+    ImGui::Text("Node: %s", node->name.c_str());
+    ImGui::DragFloat3("Position", glm::value_ptr(node->position), 0.01f);
+    ImGui::DragFloat3("Rotation", glm::value_ptr(node->rotationEuler), 0.5f);
+    ImGui::DragFloat3("Scale", glm::value_ptr(node->scale), 0.01f, 0.001f, 1000.0f);
+
+    ImGui::Separator();
+    ImGui::TextUnformatted("Gizmo (W/E/R):");
+    if (ImGui::RadioButton("Move", op == ImGuizmo::TRANSLATE))
+        op = ImGuizmo::TRANSLATE;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Rotate", op == ImGuizmo::ROTATE))
+        op = ImGuizmo::ROTATE;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Scale", op == ImGuizmo::SCALE))
+        op = ImGuizmo::SCALE;
+    ImGui::End();
+}
+
+// Offscreen-renders the scene, shows it in the Viewport, and drives the gizmo.
+void DrawViewport(Renderer& renderer, Framebuffer& fbo, OrbitCamera& camera,
+                  Scene& scene, std::vector<MeshAsset>& meshes,
+                  ImGuizmo::OPERATION op) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::Begin("Viewport");
 
@@ -125,14 +173,48 @@ void DrawViewport(Renderer& renderer, Framebuffer& fbo, OrbitCamera& camera) {
     const int h = static_cast<int>(avail.y);
     if (w > 0 && h > 0) {
         fbo.resize(w, h);
-        renderer.render(fbo, camera);
+        const float aspect = static_cast<float>(w) / static_cast<float>(h);
+        const glm::mat4 view = camera.view();
+        const glm::mat4 proj = camera.projection(aspect);
+
+        renderer.begin(fbo, view, proj);
+        for (const Node& node : scene.nodes) {
+            if (node.meshIndex >= 0 &&
+                node.meshIndex < static_cast<int>(meshes.size()))
+                renderer.draw(*meshes[node.meshIndex].gpu, node.modelMatrix());
+        }
+        renderer.end(fbo);
 
         // FBO texture is bottom-up, so flip V via uv0/uv1.
-        ImGui::Image(static_cast<ImTextureID>(static_cast<intptr_t>(
-                         fbo.colorTexture())),
+        ImGui::Image(static_cast<ImTextureID>(
+                         static_cast<intptr_t>(fbo.colorTexture())),
                      avail, ImVec2(0, 1), ImVec2(1, 0));
+        const ImVec2 imgMin = ImGui::GetItemRectMin();
 
-        if (ImGui::IsItemHovered()) {
+        // Gizmo for the selected node, using the same view/proj as the render.
+        Node* node = scene.selectedNode();
+        if (node) {
+            ImGuizmo::SetOrthographic(false);
+            ImGuizmo::SetDrawlist();
+            ImGuizmo::SetRect(imgMin.x, imgMin.y, avail.x, avail.y);
+
+            glm::mat4 model = node->modelMatrix();
+            ImGuizmo::Manipulate(glm::value_ptr(view), glm::value_ptr(proj), op,
+                                 ImGuizmo::WORLD, glm::value_ptr(model));
+            if (ImGuizmo::IsUsing()) {
+                float t[3], r[3], s[3];
+                ImGuizmo::DecomposeMatrixToComponents(glm::value_ptr(model), t, r,
+                                                      s);
+                node->position = glm::vec3(t[0], t[1], t[2]);
+                node->rotationEuler = glm::vec3(r[0], r[1], r[2]);
+                node->scale = glm::vec3(s[0], s[1], s[2]);
+            }
+        }
+
+        // Orbit/zoom only when hovering the image and not interacting with the
+        // gizmo.
+        if (ImGui::IsItemHovered() && !ImGuizmo::IsOver() &&
+            !ImGuizmo::IsUsing()) {
             const ImGuiIO& io = ImGui::GetIO();
             if (ImGui::IsMouseDragging(ImGuiMouseButton_Left))
                 camera.orbit(io.MouseDelta.x, -io.MouseDelta.y);
@@ -154,7 +236,6 @@ int App::run() {
         return 1;
     }
 
-    // OpenGL 4.5 core, matching GLSL 450 shaders (glad loads 4.5).
     const char* glsl_version = "#version 450";
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 5);
@@ -169,7 +250,7 @@ int App::run() {
         return 1;
     }
     glfwMakeContextCurrent(window);
-    glfwSwapInterval(1); // vsync
+    glfwSwapInterval(1);
 
     if (!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress))) {
         std::fprintf(stderr, "Failed to load OpenGL functions\n");
@@ -197,28 +278,37 @@ int App::run() {
     if (!renderer.init(&error))
         std::fprintf(stderr, "Shader error: %s\n", error.c_str());
 
-    CpuMesh current = makeCube();
-    renderer.setMesh(current);
+    std::vector<MeshAsset> meshes;
+    Scene scene;
+
+    // Start with a cube node so the editor isn't empty.
+    const CpuMesh cube = makeCube();
+    const int cubeMesh = addMesh(meshes, cube);
+    scene.nodes.push_back({"Cube", {}, {}, glm::vec3(1.0f), cubeMesh});
+    scene.selected = 0;
 
     OrbitCamera camera;
-    camera.frame(current.center(), current.radius());
+    camera.frame(cube.center(), cube.radius());
 
     Framebuffer fbo;
+    ImGuizmo::OPERATION gizmoOp = ImGuizmo::TRANSLATE;
 
     bool wantClose = false;
     while (!glfwWindowShouldClose(window) && !wantClose) {
         glfwPollEvents();
 
-        // Consume a dropped file, if any.
         if (!state.pendingLoad.empty()) {
             const std::string path = state.pendingLoad;
             state.pendingLoad.clear();
             CpuMesh loaded;
             std::string err;
             if (loadGltf(path, loaded, &err)) {
-                current = std::move(loaded);
-                renderer.setMesh(current);
-                camera.frame(current.center(), current.radius());
+                const int idx = addMesh(meshes, loaded);
+                const std::string name =
+                    path.substr(path.find_last_of("/\\") + 1);
+                scene.nodes.push_back({name, {}, {}, glm::vec3(1.0f), idx});
+                scene.selected = static_cast<int>(scene.nodes.size()) - 1;
+                camera.frame(loaded.center(), loaded.radius());
                 state.status = "Loaded " + path;
             } else {
                 state.status = "Error: " + err;
@@ -229,16 +319,28 @@ int App::run() {
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
+        ImGuizmo::BeginFrame();
+
+        // Gizmo hotkeys (ignored while typing in a field).
+        if (!io.WantTextInput) {
+            if (ImGui::IsKeyPressed(ImGuiKey_W))
+                gizmoOp = ImGuizmo::TRANSLATE;
+            else if (ImGui::IsKeyPressed(ImGuiKey_E))
+                gizmoOp = ImGuizmo::ROTATE;
+            else if (ImGui::IsKeyPressed(ImGuiKey_R))
+                gizmoOp = ImGuizmo::SCALE;
+        }
 
         DrawDockSpace(wantClose);
-        DrawViewport(renderer, fbo, camera);
-        DrawSidePanels(state, current);
+        DrawViewport(renderer, fbo, camera, scene, meshes, gizmoOp);
+        DrawHierarchy(scene);
+        DrawInspector(scene, state, gizmoOp);
 
         ImGui::Render();
         int display_w, display_h;
         glfwGetFramebufferSize(window, &display_w, &display_h);
         glViewport(0, 0, display_w, display_h);
-        glDisable(GL_DEPTH_TEST); // ImGui draws 2D
+        glDisable(GL_DEPTH_TEST);
         glClearColor(0.12f, 0.12f, 0.13f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
