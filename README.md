@@ -44,7 +44,7 @@ AssetForge export scene.json -o out.gltf
 | Milestone | Scope |
 |-----------|-------|
 | **W1** ✅ | CMake + deps, GLFW + ImGui docking shell, menu + panels, CLI dispatch |
-| **W2**    | OpenGL 4.5 renderer, load & display a glTF in the viewport |
+| **W2** ✅ | glad (GL 4.5), offscreen FBO in the Viewport panel, orbit camera, cgltf mesh loading + diffuse shader, drag-drop to load |
 | **W3**    | Scene hierarchy tree, Inspector, ImGuizmo transform editing |
 | **W4**    | Scene save/load (JSON), PBR materials |
 | **W5**    | Headless `validate` / `export`, asset-rule checks |
@@ -53,5 +53,10 @@ AssetForge export scene.json -o out.gltf
 ## Architecture
 
 - `src/main.cpp` — entry point; dispatches to GUI or a headless CLI command.
-- `src/App.*`    — the editor window (GLFW + ImGui).
+- `src/App.*`    — the editor window (GLFW + ImGui) and frame loop.
 - `src/Cli.*`    — headless commands, shared with the editor logic.
+- `src/Renderer.*` — compiles the shader, draws the mesh into a framebuffer.
+- `src/Mesh.*` — `CpuMesh` (loader output) and `GpuMesh` (VAO/VBO/EBO).
+- `src/GltfLoader.*` — cgltf → `CpuMesh` (positions/normals/indices + bounds).
+- `src/Framebuffer.*` — offscreen color+depth target for the Viewport panel.
+- `src/Shader.*`, `src/Camera.h` — GLSL program wrapper and orbit camera.

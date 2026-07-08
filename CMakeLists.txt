@@ -63,15 +63,30 @@ target_include_directories(imgui PUBLIC
   ${imgui_SOURCE_DIR}/backends)
 target_link_libraries(imgui PUBLIC glfw)
 
+# --- glad (OpenGL 4.5 core loader, generated at configure time) ---
+FetchContent_Declare(glad
+  GIT_REPOSITORY https://github.com/Dav1dde/glad.git
+  GIT_TAG v0.1.36)
+set(GLAD_API "gl=4.5" CACHE STRING "" FORCE)
+set(GLAD_PROFILE "core" CACHE STRING "" FORCE)
+FetchContent_MakeAvailable(glad)
+
 # --- The tool itself: one executable, two entry points (GUI + headless CLI) ---
 add_executable(AssetForge
   src/main.cpp
   src/App.cpp
-  src/Cli.cpp)
+  src/Cli.cpp
+  src/Shader.cpp
+  src/Mesh.cpp
+  src/Framebuffer.cpp
+  src/GltfLoader.cpp
+  src/Renderer.cpp
+  src/cgltf_impl.cpp)
 
 target_include_directories(AssetForge PRIVATE ${cgltf_SOURCE_DIR})
 target_link_libraries(AssetForge PRIVATE
   imgui
+  glad
   glfw
   glm::glm
   nlohmann_json::nlohmann_json
