@@ -15,3 +15,8 @@ cmake_install.cmake
 
 # ImGui layout state (regenerated at runtime)
 imgui.ini
+
+# Saved scenes and large sample models (keep the tiny Box*.glb as demo assets)
+scene.json
+assets/Avocado.glb
+assets/DamagedHelmet.glb
