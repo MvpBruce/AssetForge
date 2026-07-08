@@ -5,6 +5,8 @@
 
 #include <glm/glm.hpp>
 
+#include "Material.h"
+
 struct Vertex {
     glm::vec3 position;
     glm::vec3 normal;
@@ -14,6 +16,7 @@ struct Vertex {
 struct CpuMesh {
     std::vector<Vertex> vertices;
     std::vector<uint32_t> indices;
+    Material material;
     glm::vec3 boundsMin{0.0f};
     glm::vec3 boundsMax{0.0f};
 

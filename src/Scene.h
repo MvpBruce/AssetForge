@@ -7,6 +7,8 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include "Material.h"
+
 // One placeable object: a transform plus a reference to a GPU mesh (by index
 // into the app's mesh list). Rotation is stored as a quaternion so gizmo
 // dragging stays stable (no Euler round-trip / gimbal jumps); the Inspector
@@ -17,6 +19,7 @@ struct Node {
     glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f}; // identity (w, x, y, z)
     glm::vec3 scale{1.0f};
     int meshIndex = -1;
+    Material material;
 
     glm::mat4 modelMatrix() const {
         glm::mat4 m = glm::translate(glm::mat4(1.0f), position);

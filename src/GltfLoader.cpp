@@ -128,6 +128,17 @@ bool loadGltf(const std::string& path, CpuMesh& out, std::string* error) {
     if (!nrmAcc)
         computeNormals(mesh);
 
+    // Pull the metallic-roughness factors from the material, if any.
+    if (prim->material && prim->material->has_pbr_metallic_roughness) {
+        const cgltf_pbr_metallic_roughness& pbr =
+            prim->material->pbr_metallic_roughness;
+        mesh.material.baseColor = glm::vec3(pbr.base_color_factor[0],
+                                            pbr.base_color_factor[1],
+                                            pbr.base_color_factor[2]);
+        mesh.material.metallic = pbr.metallic_factor;
+        mesh.material.roughness = pbr.roughness_factor;
+    }
+
     cgltf_free(data);
     out = std::move(mesh);
     return true;

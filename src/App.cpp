@@ -2,9 +2,13 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <fstream>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 // glad must be included before GLFW; GLFW_INCLUDE_NONE stops GLFW pulling in an
 // OpenGL header of its own.
@@ -29,11 +33,13 @@
 
 namespace {
 
-// A GPU mesh plus the bounds used to frame the camera on load.
+// A GPU mesh plus the bounds used to frame the camera on load. `source` is the
+// file it came from ("" = the procedural cube) so scenes can be re-loaded.
 struct MeshAsset {
     std::unique_ptr<GpuMesh> gpu;
     glm::vec3 center{0.0f};
     float radius = 1.0f;
+    std::string source;
 };
 
 // Shared state reachable from GLFW callbacks via the window user pointer.
@@ -87,7 +93,7 @@ int addMesh(std::vector<MeshAsset>& meshes, const CpuMesh& cpu) {
     return static_cast<int>(meshes.size()) - 1;
 }
 
-void DrawDockSpace(bool& wantClose) {
+void DrawDockSpace(bool& wantClose, bool& doSave, bool& doLoad) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
     ImGui::SetNextWindowSize(vp->WorkSize);
@@ -110,7 +116,10 @@ void DrawDockSpace(bool& wantClose) {
     if (ImGui::BeginMenuBar()) {
         if (ImGui::BeginMenu("File")) {
             ImGui::MenuItem("Open glTF: drag onto window", nullptr, false, false);
-            ImGui::MenuItem("Save Scene", nullptr, false, false); // TODO W4
+            if (ImGui::MenuItem("Save Scene (scene.json)"))
+                doSave = true;
+            if (ImGui::MenuItem("Load Scene (scene.json)"))
+                doLoad = true;
             ImGui::Separator();
             if (ImGui::MenuItem("Exit"))
                 wantClose = true;
@@ -162,6 +171,12 @@ void DrawInspector(Scene& scene, const AppState& state,
     ImGui::SameLine();
     if (ImGui::RadioButton("Scale", op == ImGuizmo::SCALE))
         op = ImGuizmo::SCALE;
+
+    ImGui::Separator();
+    ImGui::TextUnformatted("Material");
+    ImGui::ColorEdit3("Base Color", glm::value_ptr(node->material.baseColor));
+    ImGui::SliderFloat("Metallic", &node->material.metallic, 0.0f, 1.0f);
+    ImGui::SliderFloat("Roughness", &node->material.roughness, 0.0f, 1.0f);
     ImGui::End();
 }
 
@@ -181,11 +196,12 @@ void DrawViewport(Renderer& renderer, Framebuffer& fbo, OrbitCamera& camera,
         const glm::mat4 view = camera.view();
         const glm::mat4 proj = camera.projection(aspect);
 
-        renderer.begin(fbo, view, proj);
+        renderer.begin(fbo, view, proj, camera.eye());
         for (const Node& node : scene.nodes) {
             if (node.meshIndex >= 0 &&
                 node.meshIndex < static_cast<int>(meshes.size()))
-                renderer.draw(*meshes[node.meshIndex].gpu, node.modelMatrix());
+                renderer.draw(*meshes[node.meshIndex].gpu, node.modelMatrix(),
+                              node.material);
         }
         renderer.end(fbo);
 
@@ -236,6 +252,116 @@ void DrawViewport(Renderer& renderer, Framebuffer& fbo, OrbitCamera& camera,
 
     ImGui::End();
     ImGui::PopStyleVar();
+}
+
+const char* kScenePath = "scene.json";
+
+void saveScene(const Scene& scene, const std::vector<MeshAsset>& meshes,
+               AppState& state) {
+    nlohmann::json doc;
+    doc["nodes"] = nlohmann::json::array();
+    for (const Node& n : scene.nodes) {
+        const std::string source =
+            (n.meshIndex >= 0 && n.meshIndex < static_cast<int>(meshes.size()))
+                ? meshes[n.meshIndex].source
+                : std::string();
+        doc["nodes"].push_back(
+            {{"name", n.name},
+             {"source", source},
+             {"position", {n.position.x, n.position.y, n.position.z}},
+             {"rotation",
+              {n.rotation.x, n.rotation.y, n.rotation.z, n.rotation.w}},
+             {"scale", {n.scale.x, n.scale.y, n.scale.z}},
+             {"material",
+              {{"color",
+                {n.material.baseColor.r, n.material.baseColor.g,
+                 n.material.baseColor.b}},
+               {"metallic", n.material.metallic},
+               {"roughness", n.material.roughness}}}});
+    }
+
+    std::ofstream file(kScenePath);
+    if (!file) {
+        state.status = std::string("Save failed: cannot write ") + kScenePath;
+        return;
+    }
+    file << doc.dump(2);
+    state.status = std::string("Saved ") + kScenePath;
+}
+
+// Rebuilds the scene (and the meshes it needs) from scene.json.
+void loadScene(Scene& scene, std::vector<MeshAsset>& meshes, OrbitCamera& camera,
+               AppState& state) {
+    std::ifstream file(kScenePath);
+    if (!file) {
+        state.status = std::string("Load failed: no ") + kScenePath;
+        return;
+    }
+    nlohmann::json doc;
+    try {
+        file >> doc;
+    } catch (const std::exception& e) {
+        state.status = std::string("Load failed: ") + e.what();
+        return;
+    }
+
+    scene.nodes.clear();
+    scene.selected = -1;
+    meshes.clear();
+    std::unordered_map<std::string, int> pathToMesh; // "" (cube) is a valid key
+
+    for (const auto& jn : doc.value("nodes", nlohmann::json::array())) {
+        const std::string source = jn.value("source", std::string());
+
+        int meshIndex = -1;
+        auto it = pathToMesh.find(source);
+        if (it != pathToMesh.end()) {
+            meshIndex = it->second;
+        } else if (source.empty()) {
+            meshIndex = addMesh(meshes, makeCube());
+            meshes[meshIndex].source.clear();
+            pathToMesh[source] = meshIndex;
+        } else {
+            CpuMesh cpu;
+            std::string err;
+            if (loadGltf(source, cpu, &err)) {
+                meshIndex = addMesh(meshes, cpu);
+                meshes[meshIndex].source = source;
+                pathToMesh[source] = meshIndex;
+            }
+        }
+
+        Node node;
+        node.name = jn.value("name", std::string("node"));
+        node.meshIndex = meshIndex;
+        const auto& p = jn["position"];
+        node.position = glm::vec3(p[0].get<float>(), p[1].get<float>(),
+                                  p[2].get<float>());
+        const auto& r = jn["rotation"]; // stored x, y, z, w
+        node.rotation = glm::quat(r[3].get<float>(), r[0].get<float>(),
+                                  r[1].get<float>(), r[2].get<float>());
+        const auto& s = jn["scale"];
+        node.scale =
+            glm::vec3(s[0].get<float>(), s[1].get<float>(), s[2].get<float>());
+        if (jn.contains("material")) {
+            const auto& m = jn["material"];
+            const auto& c = m["color"];
+            node.material.baseColor = glm::vec3(
+                c[0].get<float>(), c[1].get<float>(), c[2].get<float>());
+            node.material.metallic = m.value("metallic", 0.0f);
+            node.material.roughness = m.value("roughness", 0.5f);
+        }
+        scene.nodes.push_back(node);
+    }
+
+    if (!scene.nodes.empty()) {
+        scene.selected = 0;
+        const MeshAsset& first = meshes[scene.nodes[0].meshIndex >= 0
+                                            ? scene.nodes[0].meshIndex
+                                            : 0];
+        camera.frame(first.center, first.radius);
+    }
+    state.status = std::string("Loaded ") + kScenePath;
 }
 
 } // namespace
@@ -294,8 +420,11 @@ int App::run() {
 
     // Start with a cube node so the editor isn't empty.
     const CpuMesh cube = makeCube();
-    const int cubeMesh = addMesh(meshes, cube);
-    scene.nodes.push_back({"Cube", {}, {}, glm::vec3(1.0f), cubeMesh});
+    const int cubeMesh = addMesh(meshes, cube); // source stays "" (procedural)
+    Node cubeNode;
+    cubeNode.name = "Cube";
+    cubeNode.meshIndex = cubeMesh;
+    scene.nodes.push_back(cubeNode);
     scene.selected = 0;
 
     OrbitCamera camera;
@@ -315,9 +444,12 @@ int App::run() {
             std::string err;
             if (loadGltf(path, loaded, &err)) {
                 const int idx = addMesh(meshes, loaded);
-                const std::string name =
-                    path.substr(path.find_last_of("/\\") + 1);
-                scene.nodes.push_back({name, {}, {}, glm::vec3(1.0f), idx});
+                meshes[idx].source = path;
+                Node node;
+                node.name = path.substr(path.find_last_of("/\\") + 1);
+                node.meshIndex = idx;
+                node.material = loaded.material;
+                scene.nodes.push_back(node);
                 scene.selected = static_cast<int>(scene.nodes.size()) - 1;
                 camera.frame(loaded.center(), loaded.radius());
                 state.status = "Loaded " + path;
@@ -342,10 +474,17 @@ int App::run() {
                 gizmoOp = ImGuizmo::SCALE;
         }
 
-        DrawDockSpace(wantClose);
+        bool doSave = false;
+        bool doLoad = false;
+        DrawDockSpace(wantClose, doSave, doLoad);
         DrawViewport(renderer, fbo, camera, scene, meshes, gizmoOp);
         DrawHierarchy(scene);
         DrawInspector(scene, state, gizmoOp);
+
+        if (doSave)
+            saveScene(scene, meshes, state);
+        if (doLoad)
+            loadScene(scene, meshes, camera, state);
 
         ImGui::Render();
         int display_w, display_h;
