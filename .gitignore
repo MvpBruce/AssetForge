@@ -1,0 +1,17 @@
+# Build output
+/build/
+/out/
+[Bb]uild*/
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+
+# IDE / editor
+.vs/
+.vscode/
+*.user
+
+# ImGui layout state (regenerated at runtime)
+imgui.ini

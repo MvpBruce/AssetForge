@@ -1,0 +1,79 @@
+cmake_minimum_required(VERSION 3.24)
+project(AssetForge LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(MSVC)
+  add_compile_options(/W3 /permissive- /Zc:__cplusplus)
+endif()
+
+include(FetchContent)
+
+# --- GLFW (window + input) ---
+FetchContent_Declare(glfw
+  GIT_REPOSITORY https://github.com/glfw/glfw.git
+  GIT_TAG 3.4)
+set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(glfw)
+
+# --- glm (math) ---
+FetchContent_Declare(glm
+  GIT_REPOSITORY https://github.com/g-truc/glm.git
+  GIT_TAG 1.0.1)
+FetchContent_MakeAvailable(glm)
+
+# --- nlohmann/json (scene serialization) ---
+FetchContent_Declare(json
+  GIT_REPOSITORY https://github.com/nlohmann/json.git
+  GIT_TAG v3.11.3)
+FetchContent_MakeAvailable(json)
+
+# --- CLI11 (headless command-line mode) ---
+FetchContent_Declare(cli11
+  GIT_REPOSITORY https://github.com/CLIUtils/CLI11.git
+  GIT_TAG v2.4.2)
+FetchContent_MakeAvailable(cli11)
+
+# --- cgltf (glTF loader, header-only) ---
+FetchContent_Declare(cgltf
+  GIT_REPOSITORY https://github.com/jkuhlmann/cgltf.git
+  GIT_TAG v1.14)
+FetchContent_MakeAvailable(cgltf)
+
+# --- Dear ImGui (docking branch) + backends: built as our own target ---
+FetchContent_Declare(imgui
+  GIT_REPOSITORY https://github.com/ocornut/imgui.git
+  GIT_TAG docking)
+FetchContent_MakeAvailable(imgui)
+
+add_library(imgui STATIC
+  ${imgui_SOURCE_DIR}/imgui.cpp
+  ${imgui_SOURCE_DIR}/imgui_draw.cpp
+  ${imgui_SOURCE_DIR}/imgui_tables.cpp
+  ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+  ${imgui_SOURCE_DIR}/imgui_demo.cpp
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
+  ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp)
+target_include_directories(imgui PUBLIC
+  ${imgui_SOURCE_DIR}
+  ${imgui_SOURCE_DIR}/backends)
+target_link_libraries(imgui PUBLIC glfw)
+
+# --- The tool itself: one executable, two entry points (GUI + headless CLI) ---
+add_executable(AssetForge
+  src/main.cpp
+  src/App.cpp
+  src/Cli.cpp)
+
+target_include_directories(AssetForge PRIVATE ${cgltf_SOURCE_DIR})
+target_link_libraries(AssetForge PRIVATE
+  imgui
+  glfw
+  glm::glm
+  nlohmann_json::nlohmann_json
+  CLI11::CLI11
+  opengl32)
