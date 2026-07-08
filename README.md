@@ -1,5 +1,8 @@
 # AssetForge
 
+<!-- Replace <you> with your GitHub username once pushed. -->
+[![CI](https://github.com/<you>/AssetForge/actions/workflows/ci.yml/badge.svg)](https://github.com/<you>/AssetForge/actions/workflows/ci.yml)
+
 A glTF **asset-pipeline & scene editor** built in modern C++.
 
 One codebase, two entry points:
@@ -31,12 +34,13 @@ cmake --build build --config Debug
 ## Usage
 
 ```sh
-# Interactive editor
+# Interactive editor (drag a .gltf/.glb onto the window to load it)
 AssetForge
 
-# Headless pipeline commands (CI-friendly exit codes)
-AssetForge validate scene.json
-AssetForge export scene.json -o out.gltf
+# Headless pipeline commands — same glTF loader, CI-friendly exit codes
+AssetForge validate assets/Box.glb                 # rules + triangle budget
+AssetForge validate scene.json --max-tris 500000   # fails (exit 1) if over budget
+AssetForge export scene.json -o scene.obj          # bake scene to Wavefront .obj
 ```
 
 ## Roadmap
@@ -45,9 +49,9 @@ AssetForge export scene.json -o out.gltf
 |-----------|-------|
 | **W1** ✅ | CMake + deps, GLFW + ImGui docking shell, menu + panels, CLI dispatch |
 | **W2** ✅ | glad (GL 4.5), offscreen FBO in the Viewport panel, orbit camera, cgltf mesh loading + diffuse shader, drag-drop to load |
-| **W3**    | Scene hierarchy tree, Inspector, ImGuizmo transform editing |
-| **W4**    | Scene save/load (JSON), PBR materials |
-| **W5**    | Headless `validate` / `export`, asset-rule checks |
+| **W3** ✅ | Scene hierarchy tree, Inspector, ImGuizmo transform editing |
+| **W4** ✅ | Scene save/load (JSON), metallic-roughness materials + PBR shader |
+| **W5** ✅ | Headless `validate` (rules + triangle budget) / `export` (bake to .obj) |
 | **W6**    | README GIF, GitHub Actions (CLI validates assets on push), polish |
 
 ## Architecture

@@ -1,14 +1,16 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 
-// Headless entry points. These share logic with the editor so the same asset
-// rules can run in CI (see README). W1 ships stubs; W5 fills them in.
+// Headless entry points. These share the glTF loader with the editor so the
+// same asset rules can run in CI. Return a process exit code (0 = ok).
 namespace cli {
-// Validate a scene .json or glTF asset. Returns a process exit code
-// (0 = ok, non-zero = validation failed) so it is CI-friendly.
-int validate(const std::string& path);
+// Validate a scene .json or a .gltf/.glb: parse, check normals/naming, and
+// enforce a triangle budget. Non-zero exit code if any error is found.
+int validate(const std::string& path, std::size_t maxTriangles);
 
-// Convert/export a scene file to another format/output.
+// Convert a scene .json or .gltf/.glb into a Wavefront .obj (scene node
+// transforms are baked in).
 int exportScene(const std::string& input, const std::string& output);
 }
