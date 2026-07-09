@@ -25,6 +25,7 @@
 #include <glm/gtc/type_ptr.hpp>
 
 #include "Camera.h"
+#include "Command.h"
 #include "Framebuffer.h"
 #include "GltfLoader.h"
 #include "Mesh.h"
@@ -93,7 +94,8 @@ int addMesh(std::vector<MeshAsset>& meshes, const CpuMesh& cpu) {
     return static_cast<int>(meshes.size()) - 1;
 }
 
-void DrawDockSpace(bool& wantClose, bool& doSave, bool& doLoad) {
+void DrawDockSpace(bool& wantClose, bool& doSave, bool& doLoad, bool canUndo,
+                   bool canRedo, bool& doUndo, bool& doRedo) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
     ImGui::SetNextWindowSize(vp->WorkSize);
@@ -123,6 +125,13 @@ void DrawDockSpace(bool& wantClose, bool& doSave, bool& doLoad) {
             ImGui::Separator();
             if (ImGui::MenuItem("Exit"))
                 wantClose = true;
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu("Edit")) {
+            if (ImGui::MenuItem("Undo", "Ctrl+Z", false, canUndo))
+                doUndo = true;
+            if (ImGui::MenuItem("Redo", "Ctrl+Y", false, canRedo))
+                doRedo = true;
             ImGui::EndMenu();
         }
         ImGui::EndMenuBar();
@@ -433,6 +442,11 @@ int App::run() {
     Framebuffer fbo;
     ImGuizmo::OPERATION gizmoOp = ImGuizmo::TRANSLATE;
 
+    UndoStack undo;
+    bool editing = false;     // an edit interaction is in progress
+    int editNode = -1;        // node being edited
+    EditState editBefore;     // its state when the interaction began
+
     bool wantClose = false;
     while (!glfwWindowShouldClose(window) && !wantClose) {
         glfwPollEvents();
@@ -450,7 +464,9 @@ int App::run() {
                 node.meshIndex = idx;
                 node.material = loaded.material;
                 scene.nodes.push_back(node);
-                scene.selected = static_cast<int>(scene.nodes.size()) - 1;
+                const int nodeIndex = static_cast<int>(scene.nodes.size()) - 1;
+                scene.selected = nodeIndex;
+                undo.push(std::make_unique<AddNodeCommand>(nodeIndex, node));
                 camera.frame(loaded.center(), loaded.radius());
                 state.status = "Loaded " + path;
             } else {
@@ -464,27 +480,63 @@ int App::run() {
         ImGui::NewFrame();
         ImGuizmo::BeginFrame();
 
-        // Gizmo hotkeys (ignored while typing in a field).
+        // Hotkeys (ignored while typing in a field).
         if (!io.WantTextInput) {
-            if (ImGui::IsKeyPressed(ImGuiKey_W))
+            if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
+                if (io.KeyShift)
+                    undo.redo(scene);
+                else
+                    undo.undo(scene);
+            } else if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) {
+                undo.redo(scene);
+            } else if (ImGui::IsKeyPressed(ImGuiKey_W)) {
                 gizmoOp = ImGuizmo::TRANSLATE;
-            else if (ImGui::IsKeyPressed(ImGuiKey_E))
+            } else if (ImGui::IsKeyPressed(ImGuiKey_E)) {
                 gizmoOp = ImGuizmo::ROTATE;
-            else if (ImGui::IsKeyPressed(ImGuiKey_R))
+            } else if (ImGui::IsKeyPressed(ImGuiKey_R)) {
                 gizmoOp = ImGuizmo::SCALE;
+            }
         }
 
         bool doSave = false;
         bool doLoad = false;
-        DrawDockSpace(wantClose, doSave, doLoad);
+        bool doUndo = false;
+        bool doRedo = false;
+        DrawDockSpace(wantClose, doSave, doLoad, undo.canUndo(), undo.canRedo(),
+                      doUndo, doRedo);
         DrawViewport(renderer, fbo, camera, scene, meshes, gizmoOp);
         DrawHierarchy(scene);
         DrawInspector(scene, state, gizmoOp);
 
+        // Merge a whole drag/edit interaction into one undo entry: snapshot the
+        // selected node when interaction starts, push a command when it ends.
+        const bool interacting = ImGui::IsAnyItemActive() || ImGuizmo::IsUsing();
+        if (interacting && !editing) {
+            if (Node* n = scene.selectedNode()) {
+                editing = true;
+                editNode = scene.selected;
+                editBefore = EditState::capture(*n);
+            }
+        } else if (!interacting && editing) {
+            editing = false;
+            if (editNode >= 0 && editNode < static_cast<int>(scene.nodes.size())) {
+                const EditState after = EditState::capture(scene.nodes[editNode]);
+                if (after != editBefore)
+                    undo.push(std::make_unique<EditCommand>(editNode, editBefore,
+                                                            after));
+            }
+        }
+
+        if (doUndo)
+            undo.undo(scene);
+        if (doRedo)
+            undo.redo(scene);
         if (doSave)
             saveScene(scene, meshes, state);
-        if (doLoad)
+        if (doLoad) {
             loadScene(scene, meshes, camera, state);
+            undo.clear(); // history doesn't survive a full scene reload
+        }
 
         ImGui::Render();
         int display_w, display_h;
